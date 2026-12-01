@@ -1,0 +1,71 @@
+name: sentineldesk
+x-backend: &backend
+  build: ./backend
+  environment: &settings
+    DATABASE_URL: postgresql://sentinel:${DB_PASSWORD:?run setup first}@postgres/sentinel
+    API_KEY: ${API_KEY:?run setup first}
+    VIEW_KEY: ${VIEW_KEY:?run setup first}
+    KAFKA_HOST: kafka:9092
+    ES_URL: http://search:9200
+    REDIS_URL: redis://redis:6379/0
+    SMTP_HOST: mail
+  restart: unless-stopped
+services:
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+    volumes: [broker:/tmp/kraft-combined-logs]
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: sentinel
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: sentinel
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U sentinel"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+  search:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.4
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    volumes: [index:/usr/share/elasticsearch/data]
+  mail:
+    image: axllent/mailpit:v1.22
+    ports: ["127.0.0.1:8025:8025"]
+  api:
+    <<: *backend
+    command: uvicorn api:app --host 0.0.0.0 --port 8000
+    depends_on:
+      postgres: {condition: service_healthy}
+      kafka: {condition: service_started}
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+  worker:
+    <<: *backend
+    command: python worker.py
+    depends_on:
+      postgres: {condition: service_healthy}
+      kafka: {condition: service_started}
+  dashboard:
+    build: ./frontend
+    depends_on: [api]
+    ports: ["127.0.0.1:8080:80"]
+volumes:
+  broker:
+  db:
+  index:
